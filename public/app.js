@@ -521,6 +521,237 @@ function connectSensorWS() {
     });
 }
 
+// ── Radar ─────────────────────────────────────────────────────────────────────
+//
+// Lat/lon are read from Node-RED global context via /api/radar/config.
+// Set global.latitude and global.longitude in Node-RED (e.g. via the
+// Context editor or an inject node on deploy).
+//
+const RADAR_ZOOM         = 7;     // (7 county-level; 6 = wide regional)
+const RADAR_TILE_PX      = 512;   // RainViewer tile size (do not change)
+const RADAR_FRAME_MS     = 600;   // ms per animation frame
+const RADAR_LOOP_PAUSE_MS = 1200; // hold on last frame before restarting
+
+let RADAR_LAT = null;
+let RADAR_LON = null;
+
+let radarFrames      = [];       // [{time, type}]  past then nowcast
+let radarFrameIdx    = 0;
+let radarTimer       = null;
+let radarPreloaded   = {};       // time → [9 img elements]  (3×3 grid)
+let radarAnimImgs    = [];       // the 9 live <img> elements in the anim layer
+let radarGridTx      = 0;        // top-left tile X of the 3×3 grid
+let radarGridTy      = 0;        // top-left tile Y of the 3×3 grid
+let radarPreloadDiv  = null;     // hidden DOM container for preload images
+
+function latLonToTile(lat, lon, z) {
+    const n    = Math.pow(2, z);
+    const x    = Math.floor((lon + 180) / 360 * n);
+    const latR = lat * Math.PI / 180;
+    const y    = Math.floor((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n);
+    return { x, y };
+}
+
+function latLonPixelInGrid(lat, lon, z, gridTx, gridTy) {
+    const n    = Math.pow(2, z);
+    const latR = lat * Math.PI / 180;
+    const ex   = (lon + 180) / 360 * n;
+    const ey   = (1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2 * n;
+    return {
+        px: (ex - gridTx) * RADAR_TILE_PX,
+        py: (ey - gridTy) * RADAR_TILE_PX,
+    };
+}
+
+function buildRadarTileGrid(container, getSrc) {
+    container.innerHTML = '';
+    container.style.width  = (3 * RADAR_TILE_PX) + 'px';
+    container.style.height = (3 * RADAR_TILE_PX) + 'px';
+    const imgs = [];
+    for (let dy = 0; dy < 3; dy++) {
+        for (let dx = 0; dx < 3; dx++) {
+            const img      = document.createElement('img');
+            img.style.position = 'absolute';
+            img.style.left     = (dx * RADAR_TILE_PX) + 'px';
+            img.style.top      = (dy * RADAR_TILE_PX) + 'px';
+            img.style.width    = RADAR_TILE_PX + 'px';
+            img.style.height   = RADAR_TILE_PX + 'px';
+            img.src            = getSrc(dx, dy);
+            container.appendChild(img);
+            imgs.push(img);
+        }
+    }
+    return imgs;
+}
+
+function positionRadarGrids() {
+    const wrap = $('radar-wrap');
+    // offsetWidth/Height works in older WebKit where clientWidth may return 0
+    const wrapW = wrap.clientWidth  || wrap.offsetWidth  || 280;
+    const wrapH = wrap.clientHeight || wrap.offsetHeight || 300;
+    const { px, py } = latLonPixelInGrid(RADAR_LAT, RADAR_LON, RADAR_ZOOM, radarGridTx, radarGridTy);
+    const left = Math.round(wrapW / 2 - px);
+    const top  = Math.round(wrapH / 2 - py);
+    console.log('[radar] positionRadarGrids wrap:', wrapW, 'x', wrapH, 'offset:', left, top);
+    [$('radar-map'), $('radar-anim')].forEach(function (el) {
+        if (el) { el.style.left = left + 'px'; el.style.top = top + 'px'; }
+    });
+}
+
+function preloadRadarFrame(frameIdx) {
+    const frame = radarFrames[frameIdx];
+    if (!frame || radarPreloaded[frame.time]) return Promise.resolve();
+
+    // Attach preload images to a hidden DOM node so WebOS fires onload/onerror.
+    // Detached new Image() objects do NOT reliably fire events on older WebKit.
+    if (!radarPreloadDiv) {
+        radarPreloadDiv = document.createElement('div');
+        radarPreloadDiv.style.display = 'none';
+        document.body.appendChild(radarPreloadDiv);
+    }
+
+    const imgs     = [];
+    const promises = [];
+
+    for (let dy = 0; dy < 3; dy++) {
+        for (let dx = 0; dx < 3; dx++) {
+            const img = document.createElement('img');
+            const src = '/api/radar/tile/' + frame.time + '/' + RADAR_ZOOM
+                      + '/' + (radarGridTx + dx) + '/' + (radarGridTy + dy);
+            promises.push(new Promise(function (resolve) {
+                img.onload  = resolve;
+                img.onerror = function () {
+                    console.warn('[radar] tile load failed:', src);
+                    resolve();
+                };
+            }));
+            img.src = src;
+            radarPreloadDiv.appendChild(img);
+            imgs.push(img);
+        }
+    }
+
+    radarPreloaded[frame.time] = imgs;
+    // Race against a 20s timeout so a slow/stalled tile never blocks animation
+    return Promise.race([
+        Promise.all(promises),
+        new Promise(function (resolve) { setTimeout(resolve, 20000); })
+    ]);
+}
+
+function showRadarFrame(idx) {
+    const frame = radarFrames[idx];
+    if (!frame) return;
+    const imgs = radarPreloaded[frame.time];
+    if (!imgs) return;
+
+    for (let i = 0; i < radarAnimImgs.length; i++) {
+        radarAnimImgs[i].src = imgs[i] ? imgs[i].src : '';
+    }
+
+    const d    = new Date(frame.time * 1000);
+    let   h    = d.getHours();
+    const m    = String(d.getMinutes()).padStart(2, '0');
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    const prefix = frame.type === 'nowcast' ? '▶ ' : '';
+    $('radar-time-label').textContent = prefix + h + ':' + m + ' ' + ampm;
+}
+
+function tickRadar() {
+    const next  = (radarFrameIdx + 1) % radarFrames.length;
+    const frame = radarFrames[next];
+    if (!frame || !radarPreloaded[frame.time]) return;  // not loaded yet, wait
+
+    if (next === 0) {
+        // End of loop — pause on the last frame, then restart
+        clearInterval(radarTimer);
+        radarTimer = null;
+        setTimeout(function () {
+            radarFrameIdx = 0;
+            showRadarFrame(0);
+            radarTimer = setInterval(tickRadar, RADAR_FRAME_MS);
+        }, RADAR_LOOP_PAUSE_MS);
+        return;
+    }
+
+    radarFrameIdx = next;
+    showRadarFrame(radarFrameIdx);
+}
+
+async function initRadar() {
+    const statusEl = $('radar-status');
+    if (statusEl) statusEl.textContent = 'Loading radar…';
+
+    try {
+        // Resolve lat/lon from Node-RED global context
+        const cfgRes = await fetch('/api/radar/config');
+        if (!cfgRes.ok) throw new Error('radar/config HTTP ' + cfgRes.status);
+        const cfg = await cfgRes.json();
+        if (cfg.error) throw new Error(cfg.error);
+        RADAR_LAT = cfg.lat;
+        RADAR_LON = cfg.lon;
+        console.log('[radar] config lat:', RADAR_LAT, 'lon:', RADAR_LON);
+
+        const res  = await fetch('/api/radar/manifest');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+
+        const past    = (data.radar && data.radar.past)    || [];
+        const nowcast = (data.radar && data.radar.nowcast) || [];
+        radarFrames   = past.map(function (f)    { return { time: f.time, type: 'past'    }; })
+                   .concat(nowcast.map(function (f) { return { time: f.time, type: 'nowcast' }; }));
+
+        if (radarFrames.length === 0) {
+            if (statusEl) statusEl.textContent = 'No radar data';
+            return;
+        }
+
+        const center = latLonToTile(RADAR_LAT, RADAR_LON, RADAR_ZOOM);
+        radarGridTx  = center.x - 1;   // top-left corner of 3×3
+        radarGridTy  = center.y - 1;
+
+        // Static OSM base layer
+        buildRadarTileGrid($('radar-map'), function (dx, dy) {
+            return '/api/map/tile/' + RADAR_ZOOM
+                 + '/' + (radarGridTx + dx) + '/' + (radarGridTy + dy);
+        });
+
+        // Animation layer — 9 <img> elements, src swapped each tick
+        radarAnimImgs = buildRadarTileGrid($('radar-anim'), function () { return ''; });
+
+        positionRadarGrids();
+
+        // Synchronously load frame 0, then begin animating
+        console.log('[radar] preloading frame 0, tile example:', '/api/radar/tile/' + radarFrames[0].time + '/' + RADAR_ZOOM + '/' + radarGridTx + '/' + radarGridTy);
+        await preloadRadarFrame(0);
+        radarFrameIdx = 0;
+        showRadarFrame(0);
+        console.log('[radar] frame 0 shown, anim img[0] src:', radarAnimImgs[0] ? radarAnimImgs[0].src : 'none');
+        if (statusEl) { statusEl.textContent = ''; statusEl.classList.add('radar-status--hidden'); }
+
+        if (radarTimer) clearInterval(radarTimer);
+        radarTimer = setInterval(tickRadar, RADAR_FRAME_MS);
+
+        // Preload remaining frames in the background
+        for (let i = 1; i < radarFrames.length; i++) {
+            preloadRadarFrame(i);
+        }
+
+    } catch (e) {
+        console.error('Radar init failed:', e);
+        if (statusEl) statusEl.textContent = 'Radar unavailable';
+    }
+}
+
+function refreshRadar() {
+    if (radarTimer) { clearInterval(radarTimer); radarTimer = null; }
+    radarPreloaded = {};
+    radarFrameIdx  = 0;
+    radarFrames    = [];
+    initRadar();
+}
+
 // ── Init ──────────────────────────────────────────────────────────────────
 
 setInterval(updateClock, 1000);
@@ -535,3 +766,6 @@ setInterval(checkSensorStaleness, 30 * 1000);
 setInterval(function () {
     Object.keys(sensorTrendData).forEach(fetchSensorTrend);
 }, 10 * 60 * 1000);
+
+initRadar();
+setInterval(refreshRadar, 10 * 60 * 1000);

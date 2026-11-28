@@ -56,10 +56,30 @@
             </ul>
         </section>
 
+        <div class="forecast-col">
+
         <section class="panel panel--forecast">
             <div class="panel-label">7-Day Forecast</div>
             <div id="forecast-cards" class="forecast-grid"></div>
         </section>
+
+        <div class="bottom-row">
+
+        <section class="panel panel--radar">
+            <div class="panel-label">Radar <span id="radar-time-label" class="radar-time-label"></span></div>
+            <div id="radar-wrap" class="radar-wrap">
+                <div id="radar-map"  class="radar-tile-grid"></div>
+                <div id="radar-anim" class="radar-tile-grid radar-anim-grid"></div>
+                <div id="radar-status" class="radar-status">Loading…</div>
+            </div>
+        </section>
+
+        <section class="panel panel--placeholder">
+        </section>
+
+        </div><!-- /.bottom-row -->
+
+        </div><!-- /.forecast-col -->
 
         </div><!-- /.dashboard-top -->
 

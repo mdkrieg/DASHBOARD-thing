@@ -24,6 +24,13 @@
         "env": []
     },
     {
+        "id": "5889d445c396a863",
+        "type": "tab",
+        "label": "Radar Proxy",
+        "disabled": false,
+        "info": "Proxies RainViewer radar tiles and OSM base-map tiles so the TV browser (no internet access) can display the animated radar widget.\n\nEndpoints added:\n  GET /api/radar/manifest  — RainViewer frame list (2-min server-side cache)\n  GET /api/radar/tile/:ts/:z/:x/:y  — radar tile PNG\n  GET /api/map/tile/:z/:x/:y        — OSM base-map tile PNG"
+    },
+    {
         "id": "93c16a1e9a810bc7",
         "type": "lgtv-config",
         "host": "192.168.100.109"
@@ -176,7 +183,7 @@
         "method": "GET",
         "ret": "obj",
         "paytoqs": "query",
-        "url": "https://api.open-meteo.com/v1/forecast?daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,surface_pressure_mean&hourly=temperature_2m,precipitation_probability&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FChicago",
+        "url": "https://api.open-meteo.com/v1/forecast?daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,surface_pressure_mean&hourly=temperature_2m,precipitation_probability,surface_pressure&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=America%2FChicago&past_days=1",
         "tls": "",
         "persist": false,
         "proxy": "",
@@ -197,7 +204,7 @@
         "type": "function",
         "z": "a3e21b69d66e5ed8",
         "name": "Parse Forecast",
-        "func": "const d = msg.payload.daily;\nconst h = msg.payload.hourly;\nif (!d) { node.warn('No daily data in forecast response'); return null; }\nconst days = d.time.map((date, i) => {\n    let hourlyData = null;\n    if (h && h.time) {\n        const prefix = date + 'T';\n        const start = h.time.findIndex(t => t.startsWith(prefix));\n        if (start >= 0) {\n            hourlyData = {\n                temperature: h.temperature_2m.slice(start, start + 24),\n                precip_prob: h.precipitation_probability.slice(start, start + 24)\n            };\n        }\n    }\n    return {\n        date,\n        temp_max: d.temperature_2m_max[i],\n        temp_min: d.temperature_2m_min[i],\n        precip_prob: d.precipitation_probability_max[i],\n        wind_max: d.wind_speed_10m_max[i],\n        pressure_mean: d.surface_pressure_mean[i],\n        hourly: hourlyData\n    };\n});\nflow.set('forecast', { days, updated: new Date().toLocaleTimeString() });\nreturn msg;",
+        "func": "const d = msg.payload.daily;\nconst h = msg.payload.hourly;\nif (!d) { node.warn('No daily data in forecast response'); return null; }\n\nconst today = new Date().toISOString().slice(0, 10);\nconst todayIdx = d.time.findIndex(date => date >= today);\n\nif (todayIdx > 0) {\n    flow.set('yesterday_pressure', d.surface_pressure_mean[todayIdx - 1]);\n}\n\nconst days = d.time.slice(todayIdx).map((date, i) => {\n    const idx = todayIdx + i;\n    let hourlyData = null;\n    if (h && h.time) {\n        const prefix = date + 'T';\n        const start = h.time.findIndex(t => t.startsWith(prefix));\n        if (start >= 0) {\n            hourlyData = {\n                temperature: h.temperature_2m.slice(start, start + 24),\n                precip_prob: h.precipitation_probability.slice(start, start + 24),\n                pressure: h.surface_pressure.slice(start, start + 24)\n            };\n        }\n    }\n    return {\n        date,\n        temp_max: d.temperature_2m_max[idx],\n        temp_min: d.temperature_2m_min[idx],\n        precip_prob: d.precipitation_probability_max[idx],\n        wind_max: d.wind_speed_10m_max[idx],\n        pressure_mean: d.surface_pressure_mean[idx],\n        hourly: hourlyData\n    };\n});\nflow.set('forecast', { days, updated: new Date().toLocaleTimeString() });\nreturn msg;",
         "outputs": 1,
         "noerr": 0,
         "initialize": "",
@@ -268,8 +275,12 @@
         "type": "function",
         "z": "a3e21b69d66e5ed8",
         "name": "Assemble Response",
-        "func": "msg.payload = {\n    weather: flow.get('weather') || null,\n    forecast: flow.get('forecast') || null,\n    aqi: flow.get('aqi') || null\n};\nreturn msg;",
+        "func": "const weather = flow.get('weather') || null;\nif (weather) {\n    weather.yesterday_pressure = flow.get('yesterday_pressure') ?? null;\n}\nmsg.payload = {\n    weather,\n    forecast: flow.get('forecast') || null,\n    aqi: flow.get('aqi') || null\n};\nmsg.payload.serverTime = new Date().toISOString();\nreturn msg;",
         "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
         "x": 390,
         "y": 460,
         "wires": [
@@ -290,6 +301,56 @@
         "x": 600,
         "y": 460,
         "wires": []
+    },
+    {
+        "id": "1965481f1e114835",
+        "type": "inject",
+        "z": "a3e21b69d66e5ed8",
+        "name": "set lat/lon",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": "0",
+        "topic": "",
+        "payload": "{\"latitude\":41.837264, \"longitude\":-88.047199}",
+        "payloadType": "json",
+        "x": 100,
+        "y": 40,
+        "wires": [
+            [
+                "48a798b9daabd1e9"
+            ]
+        ]
+    },
+    {
+        "id": "48a798b9daabd1e9",
+        "type": "change",
+        "z": "a3e21b69d66e5ed8",
+        "name": "",
+        "rules": [
+            {
+                "t": "set",
+                "p": "coordinates",
+                "pt": "global",
+                "to": "payload",
+                "tot": "msg"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 310,
+        "y": 40,
+        "wires": [
+            []
+        ]
     },
     {
         "id": "695b62f958a752b0",
@@ -483,7 +544,7 @@
         "type": "function",
         "z": "a3416d428f34cb7d",
         "name": "press Remote Button",
-        "func": "msg.payload = msg.req.body.button;\n\nif (msg.payload == \"POWER\") {\n    // trigger new ping for TV state after delay\n    setTimeout(() => {\n        node.send([null, null, { payload: new Date() }]);\n    }, 1000);\n    if (!flow.get(\"TVON\")) {\n        node.send([null, { payload: new Date() }]);\n        return;\n    }\n}\nreturn msg;",
+        "func": "msg.payload = msg.req.body.button;\n\nif (msg.payload == \"POWER\") {\n    // trigger new ping for TV state after delay\n    setTimeout(() => {\n        msg.payload = new Date();\n        node.send([null, null, msg]);\n    }, 1000);\n    if (!flow.get(\"TVON\")) {\n        msg.payload = new Date();\n        node.send([null, msg]);\n        return;\n    }\n}\nreturn msg;",
         "outputs": 3,
         "noerr": 0,
         "initialize": "",
@@ -606,7 +667,7 @@
         "type": "function",
         "z": "a3416d428f34cb7d",
         "name": "TVON - status",
-        "func": "if (msg.payload.code == 0){\n    let TV_state = flow.get(\"TV_state\") || {}\n    TV_state.status = \"online\"\n    flow.set(\"TV_state\",TV_state)\n    if (flow.get(\"TVON\") === false){\n        node.send({\n            topic: 'ssap://tv/switchInput',\n            payload: { inputId: \"hdmi3\" }\n        });\n    }\n    flow.set(\"TVON\", true)\n    node.status({\n        fill:\"green\",\n        shape:\"dot\",\n        text:\"TV ON\"\n    })\n} else {\n    flow.set(\"TV_state\", {\"state\":\"offline\"})\n    flow.set(\"TVON\", false)\n    node.status({\n        fill: \"grey\",\n        shape: \"ring\",\n        text: \"unknown\"\n    })\n}\n",
+        "func": "if (msg.payload.code == 0){\n    let TV_state = flow.get(\"TV_state\") || {}\n    TV_state.status = \"online\"\n    flow.set(\"TV_state\",TV_state)\n    if (flow.get(\"TVON\") === false){\n        node.send({\n            topic: 'ssap://tv/switchInput',\n            payload: { inputId: \"HDMI_3\" }\n        });\n    }\n    flow.set(\"TVON\", true)\n    node.status({\n        fill:\"green\",\n        shape:\"dot\",\n        text:\"TV ON\"\n    })\n} else {\n    flow.set(\"TV_state\", {\"state\":\"offline\"})\n    flow.set(\"TVON\", false)\n    node.status({\n        fill: \"grey\",\n        shape: \"ring\",\n        text: \"unknown\"\n    })\n}\n",
         "outputs": 1,
         "noerr": 0,
         "initialize": "",
@@ -632,8 +693,7 @@
         "y": 400,
         "wires": [
             [
-                "2a1badf5ee1b2d32",
-                "0181c92344c4c178"
+                "2a1badf5ee1b2d32"
             ]
         ]
     },
@@ -651,25 +711,10 @@
         "wires": []
     },
     {
-        "id": "0181c92344c4c178",
-        "type": "debug",
-        "z": "a3416d428f34cb7d",
-        "name": "debug 3",
-        "active": true,
-        "tosidebar": true,
-        "console": false,
-        "tostatus": false,
-        "complete": "false",
-        "statusVal": "",
-        "statusType": "auto",
-        "x": 320,
-        "y": 400,
-        "wires": []
-    },
-    {
         "id": "0379ac89dca5e9ec",
         "type": "inject",
         "z": "a3416d428f34cb7d",
+        "d": true,
         "name": "wake up time",
         "props": [
             {
@@ -681,17 +726,17 @@
             }
         ],
         "repeat": "",
-        "crontab": "00 07 * * *",
-        "once": false,
+        "crontab": "*/30 7-16 * * *",
+        "once": true,
         "onceDelay": 0.1,
         "topic": "",
         "payload": "",
         "payloadType": "date",
-        "x": 200,
-        "y": 1140,
+        "x": 180,
+        "y": 1120,
         "wires": [
             [
-                "706094c4a802acfd"
+                "af1110e41d46e83d"
             ]
         ]
     },
@@ -916,14 +961,14 @@
         "id": "9ff3b690b49b210e",
         "type": "function",
         "z": "a3416d428f34cb7d",
-        "name": "store volume",
+        "name": "store Power State",
         "func": "let TV_state = flow.get(\"TV_state\") || {};\n\nTV_state.screen_state = msg.payload.state\nflow.set(\"TV_state\",TV_state)\n\nreturn msg;",
         "outputs": 1,
         "noerr": 0,
         "initialize": "",
         "finalize": "",
         "libs": [],
-        "x": 770,
+        "x": 790,
         "y": 940,
         "wires": [
             []
@@ -1155,11 +1200,11 @@
         "initialize": "",
         "finalize": "",
         "libs": [],
-        "x": 440,
+        "x": 240,
         "y": 280,
         "wires": [
             [
-                "83457a233547745e"
+                "cf0cb84837f52e84"
             ]
         ]
     },
@@ -1221,6 +1266,50 @@
         "wires": [
             [
                 "577d477e44bd72f3"
+            ]
+        ]
+    },
+    {
+        "id": "cf0cb84837f52e84",
+        "type": "delay",
+        "z": "a3416d428f34cb7d",
+        "name": "",
+        "pauseType": "delay",
+        "timeout": "15",
+        "timeoutUnits": "seconds",
+        "rate": "1",
+        "nbRateUnits": "1",
+        "rateUnits": "second",
+        "randomFirst": "1",
+        "randomLast": "5",
+        "randomUnits": "seconds",
+        "drop": false,
+        "allowrate": false,
+        "outputs": 1,
+        "x": 460,
+        "y": 280,
+        "wires": [
+            [
+                "83457a233547745e"
+            ]
+        ]
+    },
+    {
+        "id": "af1110e41d46e83d",
+        "type": "function",
+        "z": "a3416d428f34cb7d",
+        "name": "check TV in-use?",
+        "func": "const TV = flow.get(\"TV_state\") || false;\nif (!TV) return;\nif (TV.input == \"hdmi3\" && TV.screen_State == \"Active\") return\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 430,
+        "y": 1120,
+        "wires": [
+            [
+                "663ac03007ba4bf6"
             ]
         ]
     },
@@ -1353,7 +1442,7 @@
         "type": "function",
         "z": "c1c95c1cc6321b9c",
         "name": "aggregate history",
-        "func": "// Configuration\nconst WINDOW_MS = 10 * 60 * 1000; // 10 minute aggregation window\nconst FIELDS = ['temperature', 'humidity'];\n\n// --- Helpers ---\n\nfunction median(sorted) {\n    const mid = Math.floor(sorted.length / 2);\n    return sorted.length % 2 !== 0\n        ? sorted[mid]\n        : (sorted[mid - 1] + sorted[mid]) / 2;\n}\n\nfunction formatCSVPayload(field, samples, timestamp) {\n    if (!samples || samples.medians.length === 0) {\n        return `null,null,null,${timestamp}`;\n    }\n    const med = median([...samples.medians].sort((a, b) => a - b));\n    const min = samples.min;\n    const max = samples.max;\n    return `${med},${min},${max},${timestamp}`;\n}\n\nfunction flushTopic(topic) {\n    let buffers = context.get('buffers') || {};\n    let windows = context.get('windows') || {};\n    let timeouts = context.get('timeouts') || {};\n\n    delete buffers[topic];\n    delete windows[topic];\n    delete timeouts[topic];\n\n    context.set('buffers', buffers);\n    context.set('windows', windows);\n    context.set('timeouts', timeouts);\n}\n\n// --- Main ---\n\nconst topic = msg.topic;\nconst data = msg.payload;\nif (!topic || typeof data !== 'object') return null;\n\nconst now = Date.now();\nconst nowISO = new Date(now).toISOString();\n\n// Buffer shape: { [topic]: { friendlyName, fields: { [field]: { medians: [], min, max } } } }\nlet buffers = context.get('buffers') || {};\nlet windows = context.get('windows') || {};\n\nif (!buffers[topic]) {\n    buffers[topic] = { friendlyName: null, fields: {} };\n    FIELDS.forEach(f => {\n        buffers[topic].fields[f] = { medians: [], min: Infinity, max: -Infinity };\n    });\n}\n\nconst buf = buffers[topic];\n\nif (data.friendly_name != null) buf.friendlyName = data.friendly_name;\n\n// Accumulate per-field stats from the incoming 1-minute summary\nFIELDS.forEach(field => {\n    const incoming = data.fields?.[field];\n    if (!incoming) return;\n    if (!buf.fields[field]) {\n        buf.fields[field] = { medians: [], min: Infinity, max: -Infinity };\n    }\n    const f = buf.fields[field];\n    if (typeof incoming.median === 'number') f.medians.push(incoming.median);\n    if (typeof incoming.min === 'number') f.min = Math.min(f.min, incoming.min);\n    if (typeof incoming.max === 'number') f.max = Math.max(f.max, incoming.max);\n});\n\n// Start window on first message for this topic\nif (!windows[topic]) {\n    windows[topic] = now;\n    context.set('buffers', buffers);\n    context.set('windows', windows);\n    return null;\n}\n\ncontext.set('buffers', buffers);\n\nconst elapsed = now - windows[topic];\nif (elapsed < WINDOW_MS) return null;\n\n// --- Window elapsed: emit one message per field ---\n\nconst outMsgs = [];\n\nFIELDS.forEach(field => {\n    const samples = buf.fields[field];\n    const hasData = samples && samples.medians.length > 0;\n    const payload = formatCSVPayload(field, hasData ? samples : null, nowISO);\n\n    outMsgs.push({\n        topic: `${topic}/${field}`,\n        friendly_name: buf.friendlyName,\n        payload\n    });\n});\n\n// Reset window and buffer\nbuffers[topic] = { friendlyName: buf.friendlyName, fields: {} };\nFIELDS.forEach(f => {\n    buffers[topic].fields[f] = { medians: [], min: Infinity, max: -Infinity };\n});\nwindows[topic] = now;\ncontext.set('buffers', buffers);\ncontext.set('windows', windows);\n\n// Refresh silence-detection timeout — flush and emit nulls if dark for a full window\nlet timeouts = context.get('timeouts') || {};\nif (timeouts[topic]) clearTimeout(timeouts[topic]);\ntimeouts[topic] = setTimeout(() => {\n    const ts = new Date().toISOString();\n    FIELDS.forEach(field => {\n        node.send({\n            topic: `${topic}/${field}`,\n            friendly_name: buf.friendlyName,\n            payload: `null,null,null,${ts}`\n        });\n    });\n    flushTopic(topic);\n}, WINDOW_MS);\ncontext.set('timeouts', timeouts);\n\nreturn [outMsgs.map(m => m)];",
+        "func": "// Configuration\nconst WINDOW_MS = 10 * 60 * 1000; // 10 minute aggregation window\nconst FIELDS = ['temperature', 'humidity'];\n\n// --- Helpers ---\n\nfunction median(sorted) {\n    const mid = Math.floor(sorted.length / 2);\n    return sorted.length % 2 !== 0\n        ? sorted[mid]\n        : (sorted[mid - 1] + sorted[mid]) / 2;\n}\n\nfunction formatCSVPayload(field, samples, timestamp) {\n    if (!samples || samples.medians.length === 0) {\n        return `null,null,null,${timestamp}`;\n    }\n    const med = median([...samples.medians].sort((a, b) => a - b));\n    const min = samples.min;\n    const max = samples.max;\n    return `${med},${min},${max},${timestamp}`;\n}\n\nfunction flushTopic(topic) {\n    let buffers = context.get('buffers') || {};\n    let windows = context.get('windows') || {};\n    let timeouts = context.get('timeouts') || {};\n\n    delete buffers[topic];\n    delete windows[topic];\n    delete timeouts[topic];\n\n    context.set('buffers', buffers);\n    context.set('windows', windows);\n    context.set('timeouts', timeouts);\n}\n\n// --- Main ---\n\nconst topic = msg.topic;\nconst data = msg.payload;\nif (!topic || typeof data !== 'object') return null;\n\nconst now = Date.now();\nconst nowISO = new Date(now).toISOString();\n\n// Buffer shape: { [topic]: { friendlyName, fields: { [field]: { medians: [], min, max } } } }\nlet buffers = context.get('buffers') || {};\nlet windows = context.get('windows') || {};\n\nif (!buffers[topic]) {\n    buffers[topic] = { friendlyName: null, fields: {} };\n    FIELDS.forEach(f => {\n        buffers[topic].fields[f] = { medians: [], min: Infinity, max: -Infinity };\n    });\n}\n\nconst buf = buffers[topic];\n\nif (data.friendly_name != null) buf.friendlyName = data.friendly_name;\n\n// Accumulate per-field stats from the incoming 1-minute summary\nFIELDS.forEach(field => {\n    const incoming = data.fields?.[field];\n    if (!incoming) return;\n    if (!buf.fields[field]) {\n        buf.fields[field] = { medians: [], min: Infinity, max: -Infinity };\n    }\n    const f = buf.fields[field];\n    if (typeof incoming.median === 'number') f.medians.push(incoming.median);\n    if (typeof incoming.min === 'number') f.min = Math.min(f.min, incoming.min);\n    if (typeof incoming.max === 'number') f.max = Math.max(f.max, incoming.max);\n});\n\n// Refresh silence-detection timeout — flush and emit nulls if dark for a full window\nlet timeouts = context.get('timeouts') || {};\nif (timeouts[topic]) clearTimeout(timeouts[topic]);\ntimeouts[topic] = setTimeout(() => {\n    const ts = new Date().toISOString();\n    FIELDS.forEach(field => {\n        node.send({\n            topic: `${topic}/${field}`,\n            friendly_name: buf.friendlyName,\n            payload: `null,null,null,${ts}`\n        });\n    });\n    flushTopic(topic);\n}, WINDOW_MS);\ncontext.set('timeouts', timeouts);\n\n// Start window on first message for this topic\nif (!windows[topic]) {\n    windows[topic] = now;\n    context.set('buffers', buffers);\n    context.set('windows', windows);\n    return null;\n}\n\ncontext.set('buffers', buffers);\n\nconst elapsed = now - windows[topic];\nif (elapsed < WINDOW_MS) return null;\n\n// --- Window elapsed: emit one message per field ---\n\nconst outMsgs = [];\n\nFIELDS.forEach(field => {\n    const samples = buf.fields[field];\n    const hasData = samples && samples.medians.length > 0;\n    const payload = formatCSVPayload(field, hasData ? samples : null, nowISO);\n\n    outMsgs.push({\n        topic: `${topic}/${field}`,\n        friendly_name: buf.friendlyName,\n        payload\n    });\n});\n\n// Reset window and buffer\nbuffers[topic] = { friendlyName: buf.friendlyName, fields: {} };\nFIELDS.forEach(f => {\n    buffers[topic].fields[f] = { medians: [], min: Infinity, max: -Infinity };\n});\nwindows[topic] = now;\ncontext.set('buffers', buffers);\ncontext.set('windows', windows);\n\nreturn [outMsgs.map(m => m)];",
         "outputs": 1,
         "noerr": 0,
         "initialize": "",
@@ -1380,8 +1469,7 @@
         "y": 460,
         "wires": [
             [
-                "3b672f486ae3b108",
-                "1d0f5c64b41e4f2f"
+                "3b672f486ae3b108"
             ]
         ]
     },
@@ -1401,8 +1489,7 @@
         "y": 460,
         "wires": [
             [
-                "26ea0b4c9f243899",
-                "31a4b91a1f7f644d"
+                "26ea0b4c9f243899"
             ]
         ]
     },
@@ -1418,37 +1505,399 @@
         "wires": []
     },
     {
-        "id": "1d0f5c64b41e4f2f",
-        "type": "debug",
+        "id": "e0a52d51e043bfbe",
+        "type": "file in",
         "z": "c1c95c1cc6321b9c",
-        "name": "debug 9",
-        "active": true,
-        "tosidebar": true,
-        "console": false,
-        "tostatus": false,
-        "complete": "true",
-        "targetType": "full",
-        "statusVal": "",
-        "statusType": "auto",
-        "x": 390,
-        "y": 560,
+        "name": "",
+        "filename": "filename",
+        "filenameType": "msg",
+        "format": "utf8",
+        "chunk": false,
+        "sendError": false,
+        "encoding": "none",
+        "allProps": false,
+        "x": 580,
+        "y": 580,
+        "wires": [
+            [
+                "7ffe790a0dac4426"
+            ]
+        ]
+    },
+    {
+        "id": "a2ff78691bdc3c12",
+        "type": "inject",
+        "z": "c1c95c1cc6321b9c",
+        "name": "cleanup",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "00 12 * * *",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 180,
+        "y": 580,
+        "wires": [
+            [
+                "5f6e47667d78fac9"
+            ]
+        ]
+    },
+    {
+        "id": "5f6e47667d78fac9",
+        "type": "function",
+        "z": "c1c95c1cc6321b9c",
+        "name": "iterate sensorStats",
+        "func": "const sensorStats = flow.get(\"sensorStats\") || {};\nfor(const key in sensorStats){\n    node.send({\"filename\":\"sensors/\"+key+\"/temperature\"});\n}",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 370,
+        "y": 580,
+        "wires": [
+            [
+                "e0a52d51e043bfbe"
+            ]
+        ]
+    },
+    {
+        "id": "7ffe790a0dac4426",
+        "type": "function",
+        "z": "c1c95c1cc6321b9c",
+        "name": "Flush Old Records",
+        "func": "const data = msg.payload;\n\nconst lines = data.split('\\n').filter(line => line.trim() !== '');\n\nconst oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);\n\nconst filtered = lines.filter(line => {\n    // Extract the timestamp (last comma-separated field)\n    const parts = line.split(',');\n    const timestamp = parts[parts.length - 1].trim();\n    const date = new Date(timestamp);\n\n    // If the timestamp is invalid, keep the line and warn\n    if (isNaN(date)) {\n        node.warn(`Could not parse timestamp in line: ${line}`);\n        return true;\n    }\n\n    return date >= oneWeekAgo;\n});\n\nif (filtered.length === 0) {\n    node.warn('All rows were older than one week — payload is empty');\n}\n\nmsg.payload = filtered.join('\\n');\n\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 370,
+        "y": 640,
+        "wires": [
+            [
+                "96698c5f413c7a13"
+            ]
+        ]
+    },
+    {
+        "id": "96698c5f413c7a13",
+        "type": "file",
+        "z": "c1c95c1cc6321b9c",
+        "name": "",
+        "filename": "filename",
+        "filenameType": "msg",
+        "appendNewline": false,
+        "createDir": false,
+        "overwriteFile": "true",
+        "encoding": "none",
+        "x": 580,
+        "y": 640,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "2f19684e6b171bc2",
+        "type": "http in",
+        "z": "5889d445c396a863",
+        "name": "GET /api/radar/manifest",
+        "url": "/api/radar/manifest",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 160,
+        "y": 100,
+        "wires": [
+            [
+                "5446dcedf719bd29"
+            ]
+        ]
+    },
+    {
+        "id": "5446dcedf719bd29",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "serve cache if fresh (<2 min)",
+        "func": "var cached   = flow.get('radarManifest');\nvar cachedTs = flow.get('radarManifestTs') || 0;\nif (cached && (Date.now() - cachedTs) < 2 * 60 * 1000) {\n    msg.payload    = cached;\n    msg.statusCode = 200;\n    msg.headers    = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };\n    return [null, msg];\n}\nreturn [msg, null];",
+        "outputs": 2,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "x": 400,
+        "y": 100,
+        "wires": [
+            [
+                "00592c8d941c1043"
+            ],
+            [
+                "938a959a5b49e39e"
+            ]
+        ]
+    },
+    {
+        "id": "00592c8d941c1043",
+        "type": "http request",
+        "z": "5889d445c396a863",
+        "name": "fetch RainViewer manifest",
+        "method": "GET",
+        "ret": "txt",
+        "paytoqs": "ignore",
+        "url": "https://api.rainviewer.com/public/weather-maps.json",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "x": 650,
+        "y": 80,
+        "wires": [
+            [
+                "7e1d3087fb3c2a91"
+            ]
+        ]
+    },
+    {
+        "id": "7e1d3087fb3c2a91",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "cache & send",
+        "func": "flow.set('radarManifest',   msg.payload);\nflow.set('radarManifestTs', Date.now());\n// RainViewer v2 tile URLs use an opaque per-frame path (frame.path), not the\n// timestamp — build a time→path lookup for the tile proxy.\ntry {\n    var m   = JSON.parse(msg.payload);\n    var map = {};\n    ((m.radar && m.radar.past)    || []).forEach(function (f) { map[f.time] = f.path; });\n    ((m.radar && m.radar.nowcast) || []).forEach(function (f) { map[f.time] = f.path; });\n    flow.set('radarPaths', map);\n} catch (e) {\n    node.warn('radar manifest parse failed: ' + e.message);\n}\nmsg.statusCode = 200;\nmsg.headers    = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 880,
+        "y": 80,
+        "wires": [
+            [
+                "938a959a5b49e39e"
+            ]
+        ]
+    },
+    {
+        "id": "938a959a5b49e39e",
+        "type": "http response",
+        "z": "5889d445c396a863",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 1090,
+        "y": 100,
         "wires": []
     },
     {
-        "id": "31a4b91a1f7f644d",
-        "type": "debug",
-        "z": "c1c95c1cc6321b9c",
-        "name": "debug 10",
-        "active": true,
-        "tosidebar": true,
-        "console": false,
-        "tostatus": false,
-        "complete": "true",
-        "targetType": "full",
-        "statusVal": "",
-        "statusType": "auto",
-        "x": 560,
-        "y": 520,
+        "id": "4436d920795eb7f0",
+        "type": "http in",
+        "z": "5889d445c396a863",
+        "name": "GET /api/radar/config",
+        "url": "/api/radar/config",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 160,
+        "y": 160,
+        "wires": [
+            [
+                "27931f187406296b"
+            ]
+        ]
+    },
+    {
+        "id": "27931f187406296b",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "read global lat/lon",
+        "func": "var coords = global.get('coordinates') || {};\nvar lat    = coords.latitude;\nvar lon    = coords.longitude;\nif (lat == null || lon == null) {\n    msg.statusCode = 503;\n    msg.payload    = JSON.stringify({ error: 'global.coordinates.latitude / .longitude not set' });\n} else {\n    msg.statusCode = 200;\n    msg.payload    = JSON.stringify({ lat: lat, lon: lon });\n}\nmsg.headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 400,
+        "y": 160,
+        "wires": [
+            [
+                "957b10ac7be10821"
+            ]
+        ]
+    },
+    {
+        "id": "957b10ac7be10821",
+        "type": "http response",
+        "z": "5889d445c396a863",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 620,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "31fcf0c4db6b1899",
+        "type": "http in",
+        "z": "5889d445c396a863",
+        "name": "GET /api/radar/tile/:ts/:z/:x/:y",
+        "url": "/api/radar/tile/:ts/:z/:x/:y",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 190,
+        "y": 220,
+        "wires": [
+            [
+                "820ffba9121ed646"
+            ]
+        ]
+    },
+    {
+        "id": "820ffba9121ed646",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "build RainViewer URL",
+        "func": "var p    = msg.req.params;\n// RainViewer requires the manifest's opaque frame path (timestamp URLs now 410)\nvar path = (flow.get('radarPaths') || {})[p.ts] || ('/v2/radar/' + p.ts);\n// color scheme 6 = blue-yellow-red with transparency; 1_1 = smooth+snow\nmsg.url  = 'https://tilecache.rainviewer.com' + path\n         + '/512/' + p.z + '/' + p.x + '/' + p.y\n         + '/6/1_1.png';\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 440,
+        "y": 220,
+        "wires": [
+            [
+                "d065c15d4165b921"
+            ]
+        ]
+    },
+    {
+        "id": "d065c15d4165b921",
+        "type": "http request",
+        "z": "5889d445c396a863",
+        "name": "fetch radar tile",
+        "method": "GET",
+        "ret": "bin",
+        "paytoqs": "ignore",
+        "url": "",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "x": 650,
+        "y": 220,
+        "wires": [
+            [
+                "74707b17ed2faad1"
+            ]
+        ]
+    },
+    {
+        "id": "74707b17ed2faad1",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "set response headers",
+        "func": "msg.headers = {\n    'Content-Type':  'image/png',\n    'Cache-Control': 'public, max-age=3600'\n};\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 860,
+        "y": 220,
+        "wires": [
+            [
+                "20dd679f117e3f6e"
+            ]
+        ]
+    },
+    {
+        "id": "20dd679f117e3f6e",
+        "type": "http response",
+        "z": "5889d445c396a863",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 1060,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "8e2630803133a49e",
+        "type": "http in",
+        "z": "5889d445c396a863",
+        "name": "GET /api/map/tile/:z/:x/:y",
+        "url": "/api/map/tile/:z/:x/:y",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 180,
+        "y": 340,
+        "wires": [
+            [
+                "1b68b2eb8a1c2007"
+            ]
+        ]
+    },
+    {
+        "id": "1b68b2eb8a1c2007",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "build OSM URL",
+        "func": "var p    = msg.req.params;\nmsg.url  = 'https://tile.openstreetmap.org/' + p.z + '/' + p.x + '/' + p.y + '.png';\n// OSM tile policy requires a descriptive User-Agent\nmsg.headers = { 'User-Agent': 'DASHBOARD-thing/1.0 (personal home dashboard)' };\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 420,
+        "y": 340,
+        "wires": [
+            [
+                "875d8603be6d381e"
+            ]
+        ]
+    },
+    {
+        "id": "875d8603be6d381e",
+        "type": "http request",
+        "z": "5889d445c396a863",
+        "name": "fetch OSM tile",
+        "method": "GET",
+        "ret": "bin",
+        "paytoqs": "ignore",
+        "url": "",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "insecureHTTPParser": false,
+        "x": 630,
+        "y": 340,
+        "wires": [
+            [
+                "5f1f849f46a07137"
+            ]
+        ]
+    },
+    {
+        "id": "5f1f849f46a07137",
+        "type": "function",
+        "z": "5889d445c396a863",
+        "name": "set response headers",
+        "func": "msg.headers = {\n    'Content-Type':  'image/png',\n    'Cache-Control': 'public, max-age=86400'\n};\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "x": 840,
+        "y": 340,
+        "wires": [
+            [
+                "837ecac5ec9e9c0a"
+            ]
+        ]
+    },
+    {
+        "id": "837ecac5ec9e9c0a",
+        "type": "http response",
+        "z": "5889d445c396a863",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 1050,
+        "y": 340,
         "wires": []
     }
 ]
