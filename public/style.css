@@ -517,13 +517,38 @@ html, body {
   height: 120px;
 }
 
-/* ── Radar panel ─────────────────────────────────────────────────────────── */
+/* ── Radar (lives at the foot of .panel--current, shown only when rain is near) */
 
-.panel--radar {
+.radar-block {
+    display: none;
+    -webkit-box-orient: vertical;
+    -webkit-box-direction: normal;
+    -webkit-flex-direction: column;
+    flex-direction: column;
     -webkit-flex: 1;
     flex: 1;
-    min-width: 0;
     min-height: 0;
+    margin-top: 12px;
+}
+
+.panel--current.has-radar .radar-block {
+    display: -webkit-box;
+    display: -webkit-flex;
+    display: flex;
+}
+
+/* Compact the stat list so the radar can take the freed-up foot space */
+.panel--current.has-radar .stat-list {
+    -webkit-flex: 0 0 auto;
+    flex: 0 0 auto;
+}
+
+.panel--current.has-radar .stat-item {
+    padding: 5px 0;
+}
+
+.panel--current.has-radar .aqi-badge {
+    margin-bottom: 10px;
 }
 
 .panel--placeholder {

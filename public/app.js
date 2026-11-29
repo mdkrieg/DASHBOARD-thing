@@ -236,6 +236,7 @@ async function poll() {
         }
         renderCurrent(data.weather, data.aqi);
         renderForecast(data.forecast, data.weather && data.weather.yesterday_pressure);
+        updateRadarVisibility(data.weather, data.forecast);
         $('last-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (e) {
         console.error('Weather fetch failed:', e);
@@ -531,6 +532,14 @@ const RADAR_ZOOM         = 7;     // (7 county-level; 6 = wide regional)
 const RADAR_TILE_PX      = 512;   // RainViewer tile size (do not change)
 const RADAR_FRAME_MS     = 600;   // ms per animation frame
 const RADAR_LOOP_PAUSE_MS = 1200; // hold on last frame before restarting
+const RADAR_REFRESH_MS   = 10 * 60 * 1000;
+
+// Radar is only shown when precip chance in the current hour or the next
+// RADAR_LOOKAHEAD_HOURS hours reaches RADAR_PRECIP_THRESHOLD (%).
+const RADAR_PRECIP_THRESHOLD = 20;
+const RADAR_LOOKAHEAD_HOURS  = 2;
+// Append ?radar=1 to the URL to force the radar on (handy for testing on a dry day)
+const RADAR_FORCE = /[?&]radar=1\b/.test(location.search);
 
 let RADAR_LAT = null;
 let RADAR_LON = null;
@@ -543,6 +552,10 @@ let radarAnimImgs    = [];       // the 9 live <img> elements in the anim layer
 let radarGridTx      = 0;        // top-left tile X of the 3×3 grid
 let radarGridTy      = 0;        // top-left tile Y of the 3×3 grid
 let radarPreloadDiv  = null;     // hidden DOM container for preload images
+let radarPauseTimeout = null;    // end-of-loop hold timeout
+let radarRefreshTimer = null;    // periodic manifest refresh while visible
+let radarVisible     = false;
+let radarGen         = 0;        // bumped on stop so stale initRadar calls bail out
 
 function latLonToTile(lat, lon, z) {
     const n    = Math.pow(2, z);
@@ -667,7 +680,8 @@ function tickRadar() {
         // End of loop — pause on the last frame, then restart
         clearInterval(radarTimer);
         radarTimer = null;
-        setTimeout(function () {
+        radarPauseTimeout = setTimeout(function () {
+            radarPauseTimeout = null;
             radarFrameIdx = 0;
             showRadarFrame(0);
             radarTimer = setInterval(tickRadar, RADAR_FRAME_MS);
@@ -680,14 +694,19 @@ function tickRadar() {
 }
 
 async function initRadar() {
+    const gen      = radarGen;
     const statusEl = $('radar-status');
-    if (statusEl) statusEl.textContent = 'Loading radar…';
+    if (statusEl) {
+        statusEl.textContent = 'Loading radar…';
+        statusEl.classList.remove('radar-status--hidden');
+    }
 
     try {
         // Resolve lat/lon from Node-RED global context
         const cfgRes = await fetch('/api/radar/config');
         if (!cfgRes.ok) throw new Error('radar/config HTTP ' + cfgRes.status);
         const cfg = await cfgRes.json();
+        if (gen !== radarGen) return;
         if (cfg.error) throw new Error(cfg.error);
         RADAR_LAT = cfg.lat;
         RADAR_LON = cfg.lon;
@@ -696,6 +715,7 @@ async function initRadar() {
         const res  = await fetch('/api/radar/manifest');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        if (gen !== radarGen) return;
 
         const past    = (data.radar && data.radar.past)    || [];
         const nowcast = (data.radar && data.radar.nowcast) || [];
@@ -725,6 +745,7 @@ async function initRadar() {
         // Synchronously load frame 0, then begin animating
         console.log('[radar] preloading frame 0, tile example:', '/api/radar/tile/' + radarFrames[0].time + '/' + RADAR_ZOOM + '/' + radarGridTx + '/' + radarGridTy);
         await preloadRadarFrame(0);
+        if (gen !== radarGen) return;
         radarFrameIdx = 0;
         showRadarFrame(0);
         console.log('[radar] frame 0 shown, anim img[0] src:', radarAnimImgs[0] ? radarAnimImgs[0].src : 'none');
@@ -739,17 +760,70 @@ async function initRadar() {
         }
 
     } catch (e) {
+        if (gen !== radarGen) return;
         console.error('Radar init failed:', e);
         if (statusEl) statusEl.textContent = 'Radar unavailable';
     }
 }
 
-function refreshRadar() {
-    if (radarTimer) { clearInterval(radarTimer); radarTimer = null; }
+function stopRadar() {
+    radarGen++;
+    if (radarTimer)        { clearInterval(radarTimer);       radarTimer = null; }
+    if (radarPauseTimeout) { clearTimeout(radarPauseTimeout); radarPauseTimeout = null; }
     radarPreloaded = {};
     radarFrameIdx  = 0;
     radarFrames    = [];
+    if (radarPreloadDiv) radarPreloadDiv.innerHTML = '';  // release preloaded tiles
+}
+
+function refreshRadar() {
+    stopRadar();
     initRadar();
+}
+
+// Highest precip probability (%) for the current hour plus the next
+// RADAR_LOOKAHEAD_HOURS hours, using the hourly forecast (rolls into tomorrow
+// near midnight) and the current-conditions value.
+function upcomingPrecipChance(weather, forecast) {
+    let max = (weather && weather.precipitation_probability != null)
+        ? weather.precipitation_probability : 0;
+    if (!forecast || !forecast.days) return max;
+
+    const now   = new Date(Date.now() + timeOffset);
+    const today = now.getFullYear() + '-'
+                + String(now.getMonth() + 1).padStart(2, '0') + '-'
+                + String(now.getDate()).padStart(2, '0');
+    const dayIdx = forecast.days.findIndex(function (d) { return d.date === today; });
+    if (dayIdx < 0) return max;
+
+    const hourly = forecast.days.slice(dayIdx).reduce(function (a, d) {
+        return a.concat((d.hourly && d.hourly.precip_prob) || []);
+    }, []);
+    const h = now.getHours();
+    for (let i = h; i <= h + RADAR_LOOKAHEAD_HOURS && i < hourly.length; i++) {
+        if (hourly[i] != null && hourly[i] > max) max = hourly[i];
+    }
+    return max;
+}
+
+function setRadarVisible(show) {
+    if (show === radarVisible) return;
+    radarVisible = show;
+    const panel = $('panel-current');
+    if (show) {
+        panel.classList.add('has-radar');
+        refreshRadar();  // layout is now visible, so the grid centres correctly
+        radarRefreshTimer = setInterval(refreshRadar, RADAR_REFRESH_MS);
+    } else {
+        panel.classList.remove('has-radar');
+        if (radarRefreshTimer) { clearInterval(radarRefreshTimer); radarRefreshTimer = null; }
+        stopRadar();
+    }
+}
+
+function updateRadarVisibility(weather, forecast) {
+    const chance = upcomingPrecipChance(weather, forecast);
+    setRadarVisible(RADAR_FORCE || chance >= RADAR_PRECIP_THRESHOLD);
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────
@@ -767,5 +841,4 @@ setInterval(function () {
     Object.keys(sensorTrendData).forEach(fetchSensorTrend);
 }, 10 * 60 * 1000);
 
-initRadar();
-setInterval(refreshRadar, 10 * 60 * 1000);
+// Radar is started/stopped by updateRadarVisibility() on each weather poll.

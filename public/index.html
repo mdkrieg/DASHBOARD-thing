@@ -17,7 +17,7 @@
 
     <main class="dashboard">
         <div class="dashboard-top">
-        <section class="panel panel--current">
+        <section id="panel-current" class="panel panel--current">
             <div class="panel-label">Now</div>
             <div class="temperature-row">
                 <span id="temperature" class="temperature">--</span>
@@ -54,6 +54,16 @@
                     <span id="pm25" class="stat-val">--</span>
                 </li>
             </ul>
+
+            <!-- Radar: only shown when precipitation is likely in the next ~2 hours -->
+            <div id="radar-block" class="radar-block">
+                <div class="panel-label">Radar <span id="radar-time-label" class="radar-time-label"></span></div>
+                <div id="radar-wrap" class="radar-wrap">
+                    <div id="radar-map"  class="radar-tile-grid"></div>
+                    <div id="radar-anim" class="radar-tile-grid radar-anim-grid"></div>
+                    <div id="radar-status" class="radar-status">Loading…</div>
+                </div>
+            </div>
         </section>
 
         <div class="forecast-col">
@@ -65,13 +75,7 @@
 
         <div class="bottom-row">
 
-        <section class="panel panel--radar">
-            <div class="panel-label">Radar <span id="radar-time-label" class="radar-time-label"></span></div>
-            <div id="radar-wrap" class="radar-wrap">
-                <div id="radar-map"  class="radar-tile-grid"></div>
-                <div id="radar-anim" class="radar-tile-grid radar-anim-grid"></div>
-                <div id="radar-status" class="radar-status">Loading…</div>
-            </div>
+        <section class="panel panel--placeholder">
         </section>
 
         <section class="panel panel--placeholder">
